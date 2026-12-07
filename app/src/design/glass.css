@@ -45,6 +45,20 @@
     box-shadow: var(--shadow-2);
   }
 
+  /* floating MENU (dropdowns): between the card and the modal recipes. The
+   * modal alpha (+0.6) is meant for dialogs and reads as a white sheet next
+   * to a 25%-alpha card; a menu should stay part of the page's material while
+   * still carrying enough body for item text over busy content. Same theme
+   * tint as the cards, a little more fill and a deeper shadow. */
+  .glass-menu {
+    background:
+      rgb(var(--glass-card) / calc(var(--glass-alpha) + 0.15));
+    backdrop-filter: blur(calc(var(--glass-blur) + 4px)) saturate(var(--glass-sat));
+    -webkit-backdrop-filter: blur(calc(var(--glass-blur) + 4px)) saturate(var(--glass-sat));
+    border: 1px solid var(--border-1);
+    box-shadow: var(--shadow-2);
+  }
+
   .glass-input {
     background: rgb(var(--glass-input) / var(--glass-alpha-input));
     border: 1px solid var(--border-1);

@@ -7,11 +7,15 @@ import {
 } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Button, Card, StatusDot, Toggle, useToast } from '../components/ui';
+import { TranscribeOptionsCard } from '../components/TranscribeOptions';
+import { ExistingProjectDialog } from '../components/ExistingProjectDialog';
 import { useI18n, type Key } from '../lib/i18n';
 import {
-  getSubtitleParams, getSystem, preflight, revealPath,
-  warmParams, warmSystem, withBackendRetry,
-  type PreflightKey, type SubtitleParams, type SystemInfo,
+  getExistingProject, getSubtitleParams, getSystem, getTranscribeInfo,
+  preflight, revealPath, setTranscribeSettings, warmParams, warmSystem,
+  warmTranscribe, withBackendRetry,
+  type ExistingProject, type PreflightKey, type SubtitleParams,
+  type SystemInfo, type TranscribeInfo, type TranscribeSettings,
 } from '../lib/api';
 import {
   isTerminal, jobBoot, jobCancel, jobDismiss, jobExpand, jobFail, jobLeave,
@@ -69,6 +73,13 @@ export function TranscribePage() {
   // shared with the refine workspace (persisted) so both pages agree
   const [useLlm, setUseLlmState] = useState(loadUseLlm);
   const [params, setParams] = useState<SubtitleParams | null>(warmParams);
+  // transcription options (model / transcript style / keywords). The card
+  // below the params row is the only editor; the run sends exactly what it
+  // shows, so a slow settings write can never change the file behind the user.
+  const [tx, setTx] = useState<TranscribeInfo | null>(warmTranscribe());
+  // a project already exists for this audio: the start click asks before
+  // overwriting it (null = no dialog)
+  const [existing, setExisting] = useState<ExistingProject | null>(null);
   // true from the click until the job exists: instant feedback even before
   // the createJob roundtrip resolves (the click must never feel dead)
   const [starting, setStarting] = useState(false);
@@ -95,6 +106,20 @@ export function TranscribePage() {
     storeUseLlm(v);
   };
 
+  /** Transcription options: the card paints the change immediately, the PUT
+   *  follows. A failed write is surfaced and the server's truth is re-fetched
+   *  (the next run must never silently use a value the user did not see). */
+  function saveTx(next: TranscribeSettings) {
+    setTx((cur) => (cur ? { ...cur, settings: next } : cur));
+    setTranscribeSettings(next)
+      .then((saved) => setTx(saved))
+      .catch((e) => {
+        toast('error', tf('t.tx.toast.saveFailed',
+          { err: String(e).slice(0, 120) }));
+        getTranscribeInfo().then(setTx).catch(() => {});
+      });
+  }
+
   // mount: restore a run this document never saw (webview reload, renderer
   // crash -- the backend job keeps running through both) and refresh the two
   // payloads the page paints
@@ -112,6 +137,9 @@ export function TranscribePage() {
     withBackendRetry(() => getSubtitleParams())
       .then(({ params: p }) => { if (alive) setParams(p); })
       .catch(() => { /* the status-line toast above already said it */ });
+    withBackendRetry(() => getTranscribeInfo())
+      .then((info) => { if (alive) setTx(info); })
+      .catch(() => { /* same backend-down story as above */ });
     return () => { alive = false; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -185,12 +213,43 @@ export function TranscribePage() {
         }));
         return;
       }
-      await jobStart(job.isJson
-        ? { kind: 'process', mai_json_path: shownPath, use_llm: useLlm, lang }
-        : { kind: 'run', audio_path: shownPath, use_llm: useLlm, lang });
+      if (!job.isJson) {
+        // the storage library already holds a project for this exact audio:
+        // ask before the run overwrites it (a different same-stem file gets a
+        // numbered sibling server-side, so this prompt only fires on a true
+        // same-audio refresh)
+        const ex = await getExistingProject(shownPath).catch(() => null);
+        if (ex?.exists) {
+          setExisting(ex);
+          return;
+        }
+      }
+      await beginRun(false);
     } catch (e) {
       // stays in the store, not in this component: an error that vanishes
       // because the user changed pages is the bug this refactor is about
+      jobFail(String(e));
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  /** `archiveExisting` is the user's answer to the dialog above; the backend
+   *  copies the old project to a timestamped sibling right before the write. */
+  async function beginRun(archiveExisting: boolean) {
+    if (!shownPath || busy) return;
+    setStarting(true);
+    try {
+      await jobStart(job.isJson
+        ? { kind: 'process', mai_json_path: shownPath, use_llm: useLlm, lang }
+        : {
+            kind: 'run', audio_path: shownPath, use_llm: useLlm, lang,
+            // pin the options this screen shows; the server resolves stored
+            // values only when the field is absent (cold cache)
+            ...(tx ? { transcribe: tx.settings } : {}),
+            archive_existing: archiveExisting,
+          });
+    } catch (e) {
       jobFail(String(e));
     } finally {
       setStarting(false);
@@ -357,6 +416,11 @@ export function TranscribePage() {
           <SlidersHorizontal size={13} strokeWidth={2} /> {t('t.params.adjust')}
         </button>
       </Card>
+
+      {/* transcription options: model generation, transcript style, keywords.
+          Same card anatomy as the params row above so the page reads as one
+          material; the keyword editor is a popover (see the component). */}
+      <TranscribeOptionsCard info={tx} onChange={saveTx} />
 
       {/* controls: actions left, options right so the row uses its width */}
       <div className="flex items-center justify-between gap-4">
@@ -579,6 +643,15 @@ export function TranscribePage() {
             <X size={13} strokeWidth={2} />
           </button>
         </Card>
+      )}
+
+      {existing && (
+        <ExistingProjectDialog
+          existing={existing}
+          onKeep={() => { setExisting(null); void beginRun(true); }}
+          onOverwrite={() => { setExisting(null); void beginRun(false); }}
+          onCancel={() => setExisting(null)}
+        />
       )}
     </div>
   );

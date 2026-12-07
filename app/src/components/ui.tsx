@@ -137,8 +137,8 @@ export function Toggle({
 /* ------------------------------------------------------------------ Select */
 
 /** Custom dropdown: the native <select> popup can't be themed (OS-drawn),
- *  so the panel is a glass-modal layer whose translucency and blur follow
- *  the user's glass sliders like every other surface.
+ *  so the panel is a floating glass-menu layer whose translucency and blur
+ *  follow the user's glass sliders like every other surface.
  *
  *  The panel is PORTALED to <body> and fixed-positioned: .glass cards carry
  *  backdrop-filter, which creates a stacking context no in-card z-index can
@@ -237,7 +237,7 @@ export function Select({
               exit={{ opacity: 0, y: pos.up ? 5 : -5 }}
               transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
               style={{ position: 'fixed', left: pos.left, top: pos.top, width: pos.width, zIndex: 60 }}
-              className="glass-modal max-h-64 overflow-y-auto rounded-(--radius-m) p-1"
+              className="glass-menu max-h-64 overflow-y-auto rounded-(--radius-m) p-1"
             >
               {options.length === 0 && (
                 <div className="px-2.5 py-2 text-[12px] text-ink-3">

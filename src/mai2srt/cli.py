@@ -26,9 +26,10 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .config import Config
+from .config import Config, TRANSCRIBE_MODELS, TRANSCRIBE_MODES
+from .hotwords import normalize_terms, split_text
 from .media.probe import MediaError
-from .messages import normalize, user_message
+from .messages import normalize, tr, user_message
 from .runner import (
     build_document,
     finish_srt,
@@ -86,6 +87,38 @@ def _resolve_keep(cfg: Config, args: argparse.Namespace) -> bool:
     return not auto_delete_conversation(cfg)
 
 
+def _hotwords_from_args(args: argparse.Namespace) -> list[str] | None:
+    """--hotwords / --hotwords-file -> normalized terms; None = stored list."""
+    chunks: list[str] = []
+    if getattr(args, "hotwords", None):
+        chunks.append(args.hotwords)
+    path = getattr(args, "hotwords_file", None)
+    if path:
+        try:
+            chunks.append(Path(path).read_text(encoding="utf-8"))
+        except OSError as e:
+            raise TranscribeError(f"cannot read hotwords file {path}: {e}",
+                                  code="err.input_missing", path=path) from e
+    if not chunks:
+        return None
+    return normalize_terms(t for chunk in chunks for t in split_text(chunk))
+
+
+#: config.validation error codes -> the translated one-liner the CLI shows
+_TRANSCRIBE_ERROR_KEYS = {
+    "too_many": "err.hotwords_too_many",
+    "too_long": "err.hotwords_too_long",
+    "too_big": "err.hotwords_too_big",
+    "unknown_model": "err.unknown_model",
+    "unknown_mode": "err.unknown_mode",
+}
+
+
+def _transcribe_error(cfg: Config, exc: ValueError) -> str:
+    key = _TRANSCRIBE_ERROR_KEYS.get(str(exc))
+    return tr(cfg.lang, key) if key else str(exc)
+
+
 async def _consent_prompt() -> bool:
     """Terminal Y/N when the 451 biometric gate rejects an upload.
 
@@ -121,12 +154,19 @@ async def cmd_transcribe(cfg: Config, args: argparse.Namespace) -> int:
         cfg, audio,
         keep=_resolve_keep(cfg, args),
         include_raw=args.include_raw,
+        model=args.model, mode=args.mode,
+        hotwords=_hotwords_from_args(args),
         on_log=log.info,
         on_consent=_consent_prompt)
     if silent:
         log.warning("%d chunk(s) contained no speech and were skipped: %s",
                     len(silent), ", ".join(str(n) for n in silent))
     out_path = Path(args.out) if args.out else audio.with_suffix(".mai.json")
+    if args.keep_old and out_path.exists():
+        from .storage import archive_beside
+        archived = archive_beside(out_path)
+        if archived:
+            log.info("archived previous result: %s", archived)
     _write_doc(out_path, doc)
     log.info("wrote %s  (%d words, %d utterances, %.1fs)",
              out_path, len(stitched.transcript.words),
@@ -198,6 +238,9 @@ async def cmd_run(cfg: Config, args: argparse.Namespace) -> int:
         cfg, audio,
         keep=_resolve_keep(cfg, args),
         include_raw=args.include_raw,
+        model=args.model, mode=args.mode,
+        hotwords=_hotwords_from_args(args),
+        archive_existing=args.keep_old,
         segment_params=sp, post_params=pp,
         use_llm=not args.no_llm,
         on_log=log.info,
@@ -213,6 +256,22 @@ def cmd_serve(cfg: Config, args: argparse.Namespace) -> int:
     uvicorn.run(create_app(cfg), host="127.0.0.1", port=args.port,
                 log_level="info")
     return 0
+
+
+def _add_transcribe(sp: argparse.ArgumentParser) -> None:
+    sp.add_argument("--model", choices=tuple(TRANSCRIBE_MODELS), default=None,
+                    help="playground generation (default: stored setting, 2.5)")
+    sp.add_argument("--mode", choices=TRANSCRIBE_MODES, default=None,
+                    help="transcript style (default: stored setting, verbatim)")
+    sp.add_argument("--hotwords", default=None,
+                    help="keyword terms, separated by comma, Chinese comma or "
+                         "newline (MAI-Transcribe-2.5 only)")
+    sp.add_argument("--hotwords-file", default=None,
+                    help="read keyword terms from a UTF-8 text file (2.5 only)")
+    sp.add_argument("--keep-old", action="store_true",
+                    help="archive an existing .mai.json as "
+                         "<name>_YYYYMMDDHHMMSS.mai.json before overwriting "
+                         "(default: overwrite)")
 
 
 def _add_tuning(sp: argparse.ArgumentParser) -> None:
@@ -245,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(
         prog="mai2srt",
-        description="playground.microsoft.ai MAI-Transcribe-2 transcription "
+        description="playground.microsoft.ai MAI-Transcribe transcription "
                     "-> word-timestamp JSON -> segmented/dialogue SRT")
     ap.add_argument("--version", action="version", version=__version__)
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -272,6 +331,7 @@ def main(argv: list[str] | None = None) -> int:
                          "app config toggle; default = config value)")
     tp.add_argument("--include-raw", action="store_true",
                     help="embed raw rich_transcription payloads")
+    _add_transcribe(tp)
 
     pp = sub.add_parser("process", help="<name>.mai.json -> SRT (offline)")
     pp.add_argument("mai_json")
@@ -289,6 +349,7 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--include-raw", action="store_true")
     rp.add_argument("--no-llm", action="store_true",
                     help="skip LLM split-point selection (deterministic only)")
+    _add_transcribe(rp)
     _add_tuning(rp)
 
     sv = sub.add_parser("serve", help="run the UI backend API server")
@@ -305,6 +366,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "transcribe":
         try:
             return asyncio.run(cmd_transcribe(cfg, args))
+        except ValueError as e:
+            log.error("%s", _transcribe_error(cfg, e))
+            return 1
         except (TranscribeError, MediaError) as e:
             # the console gets the same human sentence the GUI shows; -v
             # additionally prints the technical message via the log below
@@ -321,6 +385,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "run":
         try:
             return asyncio.run(cmd_run(cfg, args))
+        except ValueError as e:
+            log.error("%s", _transcribe_error(cfg, e))
+            return 1
         except (TranscribeError, MediaError) as e:
             log.error("%s", user_message(e, cfg.lang))
             log.debug("run failed: %s", e)

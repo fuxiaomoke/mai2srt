@@ -13,7 +13,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .config import Config, load_app_config, llm_config_from
+from .config import (
+    Config, MODEL_ID, load_app_config, llm_config_from, resolve_transcribe,
+    transcribe_model_id, TRANSCRIBE_MODELS,
+)
+from .hotwords import serialize as serialize_hotwords
 from .media.chunk import prepare
 from .messages import tr
 from .media.probe import MediaError, probe
@@ -74,7 +78,11 @@ def _default_log(msg: str) -> None:
     log.info("%s", msg)
 
 
-async def _upload_pieces(page, pieces, *, audio: Path, diarize: bool,
+async def _upload_pieces(page, pieces, *, audio: Path,
+                         model_id: str = MODEL_ID,
+                         transcript_mode: str = "verbatim",
+                         hotwords: str = "",
+                         diarize: bool,
                          keep: bool, on_stage: StageCb, on_log: LogCb,
                          reauth=None, on_consent=None, lang: str = "zh",
                          ) -> tuple[list, list, list[int]]:
@@ -94,6 +102,9 @@ async def _upload_pieces(page, pieces, *, audio: Path, diarize: bool,
         try:
             res = await transcribe_file(
                 page, upath, _mime(upath),
+                model_id=model_id,
+                transcript_mode=transcript_mode,
+                hotwords=hotwords,
                 diarize=diarize,
                 keep=keep,
                 title="mai2srt %s %s" % (audio.stem[:30],
@@ -165,15 +176,28 @@ async def transcribe_audio(
     diarize: bool = True,
     keep: bool = False,
     include_raw: bool = False,
+    model: str | None = None,
+    mode: str | None = None,
+    hotwords: list[str] | None = None,
     on_stage: StageCb = _noop_stage,
     on_log: LogCb = _default_log,
     on_consent: ConsentCb | None = None,
 ) -> tuple[dict, object, list[int]]:
     """Probe -> prepare -> upload per chunk -> stitch.
 
-    Returns (doc, stitched, silent_chunks).
+    ``model`` / ``mode`` / ``hotwords`` override the stored transcription
+    options for this run; None means "use the stored value" (see
+    config.resolve_transcribe). Returns (doc, stitched, silent_chunks).
     """
     lang = cfg.lang
+    opts = resolve_transcribe(cfg, model=model, mode=mode, hotwords=hotwords)
+    if not TRANSCRIBE_MODELS[opts["model"]]["hotwords"] and opts["hotwords"]:
+        # the legacy generation has no keyword channel (supportsContext is
+        # unset server-side); say so instead of silently sending a dead field
+        on_log(tr(lang, "run.hotwords_ignored"))
+        opts["hotwords"] = []
+    model_id = transcribe_model_id(opts["model"])
+    terms = serialize_hotwords(opts["hotwords"])
     if not audio.exists():
         raise TranscribeError(f"audio not found: {audio}",
                               code="err.audio_missing", path=audio)
@@ -184,6 +208,9 @@ async def transcribe_audio(
     on_log(tr(lang, "run.source", name=audio.name, dur=info.duration_s,
               ch=info.channels, codec=info.codec,
               size=info.size_bytes / 1024 / 1024))
+    on_log(tr(lang, "run.transcribe_opts",
+              model=TRANSCRIBE_MODELS[opts["model"]]["label"],
+              mode=opts["mode"], n=len(opts["hotwords"])))
 
     import tempfile
     workdir = Path(tempfile.mkdtemp(prefix="mai2srt_", dir=str(cfg.data_dir)))
@@ -220,7 +247,9 @@ async def transcribe_audio(
                                   code="err.not_signed_in")
             try:
                 parts, raws, silent = await _upload_pieces(
-                    page, pieces, audio=audio, diarize=diarize, keep=keep,
+                    page, pieces, audio=audio,
+                    model_id=model_id, transcript_mode=opts["mode"],
+                    hotwords=terms, diarize=diarize, keep=keep,
                     on_stage=on_stage, on_log=on_log,
                     reauth=lambda: browser.ensure_auth(
                         page, cfg, interactive=False),
@@ -236,18 +265,30 @@ async def transcribe_audio(
 
     stitched = stitch(parts, info.duration_s)
     _require_speech(stitched, on_log, lang)
-    doc = build_document(audio, stitched, raws, include_raw)
+    doc = build_document(audio, stitched, raws, include_raw, opts)
     return doc, stitched, silent
 
 
-def build_document(source: Path, stitched, raws: list, include_raw: bool) -> dict:
-    """Serialize a stitched transcript into the .mai.json document shape."""
+def build_document(source: Path, stitched, raws: list, include_raw: bool,
+                   opts: dict | None = None) -> dict:
+    """Serialize a stitched transcript into the .mai.json document shape.
+
+    ``opts`` records HOW the transcript was produced (generation, transcript
+    style, number of keyword terms). Without it two runs of the same audio
+    are indistinguishable after the fact -- the engine string alone no longer
+    names a generation, and the model is a per-run choice now.
+    """
     t = stitched.transcript
+    opts = opts or {}
+    model_key = opts.get("model") or "2.5"
     doc = {
         "text": t.text(),
         "language": t.language,
         "duration": stitched.audio_duration_s,
-        "engine": "playground_mai-transcribe-2",
+        "engine": "playground_mai-transcribe",
+        "model": transcribe_model_id(model_key),
+        "transcribe_mode": opts.get("mode") or "verbatim",
+        "hotwords_count": len(opts.get("hotwords") or []),
         "source": str(source),
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "chunks": [
@@ -369,6 +410,10 @@ async def run_full(
     diarize: bool = True,
     keep: bool = False,
     include_raw: bool = False,
+    model: str | None = None,
+    mode: str | None = None,
+    hotwords: list[str] | None = None,
+    archive_existing: bool = False,
     segment_params: SegmentParams | None = None,
     post_params: PostprocessParams | None = None,
     use_llm: bool = True,
@@ -384,9 +429,18 @@ async def run_full(
     follow the storage policy."""
     doc, stitched, silent_chunks = await transcribe_audio(
         cfg, audio, diarize=diarize, keep=keep, include_raw=include_raw,
+        model=model, mode=mode, hotwords=hotwords,
         on_stage=on_stage, on_log=on_log, on_consent=on_consent)
     json_path = json_path or audio.with_suffix(".mai.json")
     json_path.parent.mkdir(parents=True, exist_ok=True)
+    if archive_existing:
+        # copy the previous result (and its edit record) to a timestamped
+        # sibling right before the overwrite: a failed run above leaves the
+        # old project untouched, and the archived copy stays a normal project
+        from .storage import archive_beside
+        archived = archive_beside(json_path)
+        if archived:
+            on_log(tr(cfg.lang, "run.archived_old", path=archived))
     _write_text(json_path, json.dumps(doc, ensure_ascii=False, indent=1))
     on_log(tr(cfg.lang, "run.wrote_json", path=json_path,
               words=len(stitched.transcript.words)))

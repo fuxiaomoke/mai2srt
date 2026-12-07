@@ -51,6 +51,10 @@ export interface StartBody {
   audio_path?: string;
   mai_json_path?: string;
   use_llm?: boolean;
+  /** transcription options for this run; absent = the stored settings */
+  transcribe?: { model: string; mode: string; hotwords: string[] };
+  /** copy an existing project to a timestamped sibling before overwriting */
+  archive_existing?: boolean;
   lang?: 'zh' | 'en';
 }
 

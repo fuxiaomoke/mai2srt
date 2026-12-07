@@ -4,7 +4,7 @@
 
 # mai2srt
 
-### MAI-Transcribe-2 的桌面客户端
+### MAI-Transcribe 的桌面客户端
 
 把音频或视频拖进窗口，得到词级时间戳的转录，按自己的习惯精修断句，导出标准 SRT。
 
@@ -20,7 +20,7 @@
 
 <br />
 
-<img src="docs/image/readme/transcribe.webp" alt="mai2srt 转录页（转录进行中）" width="94%" />
+<img src="docs/image/readme/transcribe.webp" alt="mai2srt 转录页" width="94%" />
 
 <br />
 
@@ -32,12 +32,12 @@
 
 ## 它解决什么问题
 
-[Microsoft AI Playground](https://playground.microsoft.ai/) 上的 MAI-Transcribe-2 转录免费、给词级时间戳、还能区分说话人，但它是网页：
+[Microsoft AI Playground](https://playground.microsoft.ai/) 上的 MAI-Transcribe-2.5 与 MAI-Transcribe-2 转录免费、给词级时间戳、还能区分说话人，但它是网页：
 
 - 单次上传限制 25 MiB / 约 60 分钟，超了得自己切
 - 断句由服务端决定，切得不合适也改不了
 
-mai2srt 把这些补齐：超限文件自动压缩、按静音分块，词级时间戳拼回完整时间轴；断句可以用大模型帮忙，也可以用纯规则；断句结果能在精修页逐行改，改完导出标准 SRT。
+mai2srt 把这些补齐：超限文件自动压缩、按静音分块，词级时间戳拼回完整时间轴；断句可以用大模型帮忙，也可以用纯规则；断句结果能在精修页逐行改，改完导出标准 SRT。转录页的模型名可以点开，在 MAI-Transcribe-2.5 与 MAI-Transcribe-2 之间切换；MAI-Transcribe-2.5 额外支持关键词偏置（人名、术语）；完整 / 去口癖两种输出风格两代都支持。
 
 <table>
 <tr>
@@ -90,7 +90,7 @@ mai2srt 把这些补齐：超限文件自动压缩、按静音分块，词级时
      │
      │  超出站点限制（25 MiB / 约 60 分钟）时：压缩 + 按静音分块
      ▼
-转录       playground MAI-Transcribe-2  →  词级时间戳 + 说话人
+转录       playground MAI-Transcribe-2.5 / MAI-Transcribe-2  →  词级时间戳 + 说话人
      │
      ▼
 断句       按标点和停顿切；用不用大模型都行，用了只是让它挑更合适的位置
@@ -239,6 +239,9 @@ mai2srt transcribe "abc.wav"
 mai2srt transcribe "abc.wav" --out D:\out\x.mai.json   # 指定输出
 mai2srt transcribe "abc.wav" --keep-conversation       # 转录完保留云端会话（默认跟随应用内开关，默认=删除）
 mai2srt transcribe "abc.wav" --include-raw             # JSON 内附带原始响应（调试用）
+mai2srt transcribe "abc.wav" --model 2.5 --mode verbatim --hotwords "人名,术语"
+                                                        # 本次指定模型 / 输出风格 / 关键词（2 = 旧版；关键词仅 2.5）
+mai2srt transcribe "abc.wav" --keep-old                 # 覆盖前把旧结果另存为 <名>_YYYYMMDDHHMMSS.mai.json
 
 # 断句/后处理：mai.json -> SRT。纯离线，不重新转录、不消耗转录额度——调参迭代用它
 mai2srt process "abc.mai.json"

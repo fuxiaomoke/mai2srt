@@ -105,15 +105,15 @@ class UploadResult:
 # request builders
 # --------------------------------------------------------------------------
 
-def _create_body(title: str) -> dict:
-    return {"0": {"title": title, "modelId": MODEL_ID}}
+def _create_body(title: str, model_id: str) -> dict:
+    return {"0": {"title": title, "modelId": model_id}}
 
 
 def _add_body(conversation_id: str, audio_b64: str, mime: str,
-              name: str) -> dict:
+              name: str, model_id: str) -> dict:
     return {"0": {
         "conversationId": conversation_id,
-        "modelId": MODEL_ID,
+        "modelId": model_id,
         "audioBase64": audio_b64,
         "audioMimeType": mime,
         "audioFileName": name,
@@ -122,16 +122,25 @@ def _add_body(conversation_id: str, audio_b64: str, mime: str,
 
 
 def _stream_body(conversation_id: str, pending_model_message_id: str,
-                 diarize: bool) -> dict:
+                 model_id: str, transcript_mode: str = "verbatim",
+                 hotwords: str = "", diarize: bool = True) -> dict:
     # ALWAYS send the explicit boolean: an absent/empty transcribeOptions
     # makes the server default to diarize ON (live-verified 2026-09-26:
     # --no-diarize used to send {} and still got 2 speakers back)
+    #
+    # transcriptMode is sent explicitly too (verbatim is the site's default,
+    # but pinning it means a server-side default change cannot silently alter
+    # every future transcript). hotwords only exists on 2.5 (supportsContext);
+    # it is omitted when empty, exactly like the site's own client does.
+    options: dict = {"diarize": diarize, "transcriptMode": transcript_mode}
+    if hotwords:
+        options["hotwords"] = hotwords
     return {
         "conversationId": conversation_id,
-        "modelId": MODEL_ID,
+        "modelId": model_id,
         "pendingModelMessageId": pending_model_message_id,
         "isFirstMessage": True,
-        "transcribeOptions": {"diarize": diarize},
+        "transcribeOptions": options,
     }
 
 
@@ -359,7 +368,11 @@ async def accept_biometric_consent(page: Page, kind: str = CONSENT_KIND) -> dict
 # --------------------------------------------------------------------------
 
 async def _upload_once(page: Page, audio: Path, mime: str, *,
-                       diarize: bool, keep: bool, title: str) -> UploadResult:
+                       model_id: str = MODEL_ID,
+                       transcript_mode: str = "verbatim",
+                       hotwords: str = "",
+                       diarize: bool = True, keep: bool = False,
+                       title: str) -> UploadResult:
     audio_b64 = audio.read_bytes()
     import base64
     b64 = base64.b64encode(audio_b64).decode("ascii")
@@ -380,9 +393,9 @@ async def _upload_once(page: Page, audio: Path, mime: str, *,
 
     res1 = await page.evaluate(CREATE_ADD_JS, {
         "createUrl": f"{TRPC}/conversations.create?batch=1",
-        "createBody": _create_body(title),
+        "createBody": _create_body(title, model_id),
         "addUrl": f"{TRPC}/conversations.addAudioPromptAndInitResponse?batch=1",
-        "addBody": _add_body(CONV_TOKEN, b64, mime, name),
+        "addBody": _add_body(CONV_TOKEN, b64, mime, name, model_id),
         "timeoutMs": 240_000,
     })
     stage = res1.get("stage")
@@ -416,7 +429,9 @@ async def _upload_once(page: Page, audio: Path, mime: str, *,
             request_id = str(uuid.uuid4())
             res2 = await page.evaluate(STREAM_JS, {
                 "streamUrl": f"{BASE_URL}/api/chat/stream",
-                "streamBody": _stream_body(conv_id, model_msg_id, diarize),
+                "streamBody": _stream_body(
+                    conv_id, model_msg_id, model_id, transcript_mode,
+                    hotwords, diarize),
                 "requestId": request_id,
                 "idleMs": 180_000,
             })
@@ -514,11 +529,18 @@ def is_no_speech_rejection(msg: str) -> bool:
 
 
 async def transcribe_file(page: Page, audio: Path, mime: str, *,
+                          model_id: str = MODEL_ID,
+                          transcript_mode: str = "verbatim",
+                          hotwords: str = "",
                           diarize: bool = True, keep: bool = False,
                           title: str | None = None,
                           reauth=None, consent=None) -> UploadResult:
     """Upload one prepared file with retries; ``reauth`` is an async callable
     (usually browser.ensure_auth) invoked when a 401-shaped failure occurs.
+
+    ``model_id`` is the wire id of the selected generation (see
+    config.TRANSCRIBE_MODELS); ``transcript_mode`` is verbatim/clean and
+    ``hotwords`` the newline-joined keyword list (2.5 only, empty = omitted).
 
     ``consent`` is an async callable returning True when the user agreed to
     accept the playground biometric notice. It is asked at most once, when
@@ -536,6 +558,9 @@ async def transcribe_file(page: Page, audio: Path, mime: str, *,
     for attempt in range(UPLOAD_ATTEMPTS):
         try:
             return await _upload_once(page, audio, mime,
+                                      model_id=model_id,
+                                      transcript_mode=transcript_mode,
+                                      hotwords=hotwords,
                                       diarize=diarize, keep=keep, title=title)
         except TranscribeError as e:
             last = e

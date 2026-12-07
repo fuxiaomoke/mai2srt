@@ -45,9 +45,9 @@ def test_english_copy_contains_no_chinese():
     for key in TR_KEYS:
         en = tr("en", key, n=1, i=1, span="1 min", size=1.0, name="a.mp3",
                 dur=1.0, ch=2, codec="mp3", err="e", path="p", words=1,
-                dialogue=1, model="m", url="u", proto="p", effort="e",
-                status=200, jurisdiction="US", utts=1, tool="ffmpeg", rc=1,
-                before=1, after=1, cut=1)
+                dialogue=1, model="m", mode="verbatim", url="u", proto="p",
+                effort="e", status=200, jurisdiction="US", utts=1,
+                tool="ffmpeg", rc=1, before=1, after=1, cut=1)
         assert not _CJK.search(en), (key, en)
         # every placeholder resolved: a stray "{" means a key whose params the
         # raise site does not actually pass

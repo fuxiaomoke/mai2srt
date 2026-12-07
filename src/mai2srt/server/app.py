@@ -18,8 +18,12 @@ from pydantic import BaseModel
 from .. import __version__
 from ..config import (
     Config, audio_override, auto_delete_conversation, last_mai_json,
-    set_audio_override, set_auto_delete_conversation, set_last_mai_json,
-    set_subtitle_params, subtitle_params,
+    resolve_transcribe, set_audio_override, set_auto_delete_conversation,
+    set_last_mai_json, set_subtitle_params, set_transcribe_settings,
+    subtitle_params, transcribe_settings, TRANSCRIBE_MODELS, TRANSCRIBE_MODES,
+)
+from ..hotwords import (
+    HOTWORDS_MAX_CHARS, HOTWORDS_MAX_TERM_CHARS, HOTWORDS_MAX_TERMS,
 )
 from ..postprocess import PostprocessParams
 from ..segment import SegmentParams
@@ -64,9 +68,25 @@ class RunIn(BaseModel):
     mai_json_path: str | None = None
     use_llm: bool = True
     params: dict = {}
+    #: transcription options for THIS run (None = stored settings). Sent per
+    #: job so the run uses exactly what the page showed, even if the settings
+    #: write raced the click.
+    model: str | None = None
+    mode: str | None = None
+    hotwords: list[str] | None = None
+    #: the user chose "keep the old result": copy the existing .mai.json to a
+    #: timestamped sibling right before the fresh one overwrites it
+    archive_existing: bool = False
     #: interface language for the USER log lines of this job ("zh"/"en").
     #: The detail log stays English either way; absent = the app default.
     lang: str | None = None
+
+
+class TranscribeIn(BaseModel):
+    #: full set, not a patch: the transcribe page always writes all three
+    model: str
+    mode: str
+    hotwords: list[str] = []
 
 
 class PreviewIn(BaseModel):
@@ -422,6 +442,56 @@ def create_app(cfg: Config) -> FastAPI:
         # user-owned: transcribe jobs AND refine previews both read these
         return {"params": set_subtitle_params(cfg, body.params or {})}
 
+    # ------------------------------------------------------- transcribe opts
+
+    def _transcribe_payload(st: dict) -> dict:
+        """Stored options + the catalogue the page renders its controls from."""
+        return {
+            "settings": st,
+            "models": [{"key": key, **entry}
+                       for key, entry in TRANSCRIBE_MODELS.items()],
+            "modes": list(TRANSCRIBE_MODES),
+            "limits": {
+                "terms": HOTWORDS_MAX_TERMS,
+                "term_chars": HOTWORDS_MAX_TERM_CHARS,
+                "chars": HOTWORDS_MAX_CHARS,
+            },
+        }
+
+    @app.get("/api/transcribe")
+    def transcribe_get() -> dict:
+        return _transcribe_payload(transcribe_settings(cfg))
+
+    @app.put("/api/transcribe")
+    def transcribe_put(body: TranscribeIn) -> dict:
+        try:
+            st = set_transcribe_settings(
+                cfg, model=body.model, mode=body.mode, hotwords=body.hotwords)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return _transcribe_payload(st)
+
+    # ------------------------------------------------------- existing project
+
+    @app.get("/api/projects/existing")
+    def project_existing(audio: str) -> dict:
+        """Does a re-transcription of ``audio`` risk overwriting a project?
+
+        Read-only preflight for the confirmation dialog: it names the file
+        and (when the document has the fields) how it was produced. The job
+        itself re-checks nothing -- ``archive_beside`` only copies when the
+        target still exists, so a file deleted between the prompt and the
+        write simply means nothing is archived."""
+        p = Path(audio)
+        if not p.is_file():
+            raise HTTPException(400, "audio not found")
+        info = storage.project_info(cfg, p)
+        if info is None:
+            return {"exists": False}
+        label = next((v["label"] for v in TRANSCRIBE_MODELS.values()
+                      if v["id"] == info.get("model")), None)
+        return {"exists": True, **info, "model_label": label}
+
     # ---------------------------------------------------------------- jobs
 
     @app.post("/api/jobs")
@@ -431,6 +501,14 @@ def create_app(cfg: Config) -> FastAPI:
         jcfg = replace(cfg, lang=normalize(body.lang or cfg.lang))
         try:
             if body.kind == "run":
+                # validate the per-run options HERE: an unknown model or an
+                # oversized keyword list must be a 400 on the click, not a
+                # job that dies a minute later with a raw code
+                try:
+                    resolve_transcribe(cfg, model=body.model, mode=body.mode,
+                                       hotwords=body.hotwords)
+                except ValueError as e:
+                    raise HTTPException(400, str(e)) from e
                 audio = Path(body.audio_path or "")
                 if not audio.exists():
                     raise HTTPException(400, "audio not found: %s" % audio)
@@ -828,6 +906,8 @@ def create_app(cfg: Config) -> FastAPI:
             cfg, audio,
             json_path=storage.transcribe_target(cfg, audio),
             keep=not auto_delete_conversation(cfg),
+            model=body.model, mode=body.mode, hotwords=body.hotwords,
+            archive_existing=body.archive_existing,
             segment_params=sp, post_params=pp,
             use_llm=body.use_llm,
             on_stage=lambda s, d: manager.emit(job, "stage", {"stage": s, "detail": d}),

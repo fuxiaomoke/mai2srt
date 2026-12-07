@@ -114,7 +114,13 @@ def detect_dialogue(
                 and entries[i].start <= entries[i - 1].end + tolerance_s):
             if c == a:
                 seed = i - 2
-            elif i >= 3 and sp[i - 3] is not None and c == sp[i - 3]:
+            elif (i >= 3 and sp[i - 3] is not None and c == sp[i - 3]
+                  # X Y Z X needs THREE distinct voices: without this, an
+                  # ordinary A B B A alternation (two turns back-to-back, no
+                  # overlap) seeded as a 3-voice interleave and was merged into
+                  # one dialogue line. Measured on a real transcript before the
+                  # 2.5 work (trans-jimaku-web's P2 fix, same root cause).
+                  and sp[i - 2] != sp[i - 1]):
                 seed = i - 3            # X Y Z X: the return is one line later
         if seed is None:
             i += 1

@@ -51,9 +51,12 @@ _ZH: dict[str, str] = {
     "run.llm_missing": "没有配置大模型端点，改用确定性标点断句",
     "run.llm_active": "大模型断句：{model} @ {url}（{proto}，effort={effort}）",
     "run.wrote_json": "已写出 {path}（{words} 词）",
+    "run.archived_old": "旧结果已另存为 {path}",
     "run.wrote_srt": "已写出 {path}",
     "run.llm_degraded": "大模型断句未完全生效：{err}",
     "run.auth_status": "登录状态：{status}",
+    "run.transcribe_opts": "转录设置：{model} · {mode} · 关键词 {n} 条",
+    "run.hotwords_ignored": "关键词只有 MAI-Transcribe-2.5 支持，本次用 2，已忽略",
     # --- biometric notice --------------------------------------------------
     "consent.no_need": "该账号无需接受生物特征通知",
     "consent.required": "playground 要求接受生物特征通知"
@@ -98,6 +101,11 @@ _ZH: dict[str, str] = {
     "err.bad_json": "这个 .mai.json 读不出来：可能不是本工具生成的文件，"
                     "或者文件已损坏",
     "err.file_write": "写文件失败：{path}（可能被占用或没有写权限）",
+    "err.hotwords_too_many": "关键词最多 1000 条，请删掉一些再试",
+    "err.hotwords_too_long": "单条关键词最多 50 个字符",
+    "err.hotwords_too_big": "关键词总长度超过 8000 个字符",
+    "err.unknown_model": "不认识的转录模型（可选 2.5 / 2）",
+    "err.unknown_mode": "不认识的转录模式（可选 verbatim / clean）",
 }
 
 _EN: dict[str, str] = {
@@ -136,9 +144,14 @@ _EN: dict[str, str] = {
     "run.llm_active": "LLM split-point selection: {model} @ {url} "
                       "({proto}, effort={effort})",
     "run.wrote_json": "Wrote {path} ({words} words)",
+    "run.archived_old": "Old result archived as {path}",
     "run.wrote_srt": "Wrote {path}",
     "run.llm_degraded": "LLM split only partially applied: {err}",
     "run.auth_status": "Auth status: {status}",
+    "run.transcribe_opts": "Transcription: {model} · {mode} · {n} keyword "
+                           "term(s)",
+    "run.hotwords_ignored": "Keyword terms are only supported by "
+                            "MAI-Transcribe-2.5; ignored for MAI-Transcribe-2",
     "consent.no_need": "This account needs no biometric notice",
     "consent.required": "playground requires the biometric notice "
                         "(audio is biometric data; jurisdiction {jurisdiction})",
@@ -196,6 +209,12 @@ _EN: dict[str, str] = {
     "err.bad_json": "This .mai.json cannot be read — it may not have been "
                     "produced by mai2srt, or it is damaged",
     "err.file_write": "Could not write {path} (in use, or no permission)",
+    "err.hotwords_too_many": "At most 1000 keyword terms are allowed — remove "
+                             "some and try again",
+    "err.hotwords_too_long": "Each keyword term is limited to 50 characters",
+    "err.hotwords_too_big": "The keyword list is over 8000 characters",
+    "err.unknown_model": "Unknown transcription model (choose 2.5 or 2)",
+    "err.unknown_mode": "Unknown transcript mode (choose verbatim or clean)",
 }
 
 _DICTS: dict[str, dict[str, str]] = {"zh": _ZH, "en": _EN}

@@ -4,7 +4,7 @@
 
 # mai2srt
 
-### A Windows desktop client for MAI-Transcribe-2
+### A Windows desktop client for MAI-Transcribe
 
 Drop in audio or video, get a word-level transcript, fix the segmentation the way you like it, export a standard SRT.
 
@@ -20,7 +20,7 @@ Free transcription · no GPU · Windows 10 / 11
 
 <br />
 
-<img src="docs/image/readme/transcribe.webp" alt="mai2srt transcribe page (transcription in progress)" width="94%" />
+<img src="docs/image/readme/transcribe.webp" alt="mai2srt transcribe page" width="94%" />
 
 <br />
 
@@ -32,12 +32,12 @@ Free transcription · no GPU · Windows 10 / 11
 
 ## What it solves
 
-MAI-Transcribe-2 on [Microsoft AI Playground](https://playground.microsoft.ai/) is free, returns word-level timestamps and separates speakers — but it is a web page:
+MAI-Transcribe-2.5 and MAI-Transcribe-2 on [Microsoft AI Playground](https://playground.microsoft.ai/) are free, return word-level timestamps and separate speakers — but it is a web page:
 
 - one upload at a time, capped at 25 MiB / about 60 minutes, so anything longer has to be cut up by hand
 - the service decides where the lines break, and you cannot change it
 
-mai2srt fills those gaps: oversized files are compressed and split on silence, and the word timestamps are stitched back into one timeline. Segmentation can lean on an LLM or stay purely rule-based, the result is editable line by line, and the export is a standard SRT.
+mai2srt fills those gaps: oversized files are compressed and split on silence, and the word timestamps are stitched back into one timeline. Segmentation can lean on an LLM or stay purely rule-based, the result is editable line by line, and the export is a standard SRT. The model name on the transcribe page switches between MAI-Transcribe-2.5 and MAI-Transcribe-2; MAI-Transcribe-2.5 adds keyword biasing (names, terminology), while both generations support the verbatim/clean output styles.
 
 <table>
 <tr>
@@ -90,7 +90,7 @@ audio / video
      │
      │  over the site limits (25 MiB / ~60 min): compress + split on silence
      ▼
-transcribe    playground MAI-Transcribe-2  →  word timestamps + speakers
+transcribe    playground MAI-Transcribe-2.5 / MAI-Transcribe-2  →  word timestamps + speakers
      │
      ▼
 segment       punctuation and pauses decide the breaks; an LLM only helps pick better ones
@@ -242,6 +242,9 @@ mai2srt transcribe "abc.wav"
 mai2srt transcribe "abc.wav" --out D:\out\x.mai.json   # explicit output path
 mai2srt transcribe "abc.wav" --keep-conversation       # keep the cloud conversation (default follows the in-app switch, which deletes it)
 mai2srt transcribe "abc.wav" --include-raw             # embed the raw responses (debugging)
+mai2srt transcribe "abc.wav" --model 2.5 --mode verbatim --hotwords "name,term"
+                                                        # pin the model / output style / keywords for this run (2 = legacy; keywords are 2.5-only)
+mai2srt transcribe "abc.wav" --keep-old                 # archive the previous result as <name>_YYYYMMDDHHMMSS.mai.json before overwriting
 
 # segment / post-process: mai.json -> SRT. Fully offline, no re-transcription, no quota spent -- use it to iterate on parameters
 mai2srt process "abc.mai.json"

@@ -112,6 +112,53 @@ def transcribe_target(cfg: Config, audio: Path) -> Path:
     return p
 
 
+def project_info(cfg: Config, audio: Path) -> dict | None:
+    """The project a fresh transcription of ``audio`` would overwrite.
+
+    None when there is none, or when the stored project belongs to a
+    different file that merely shares the stem (``transcribe_target``
+    gives that case a numbered sibling, so nothing is at risk)."""
+    p = projects_dir(cfg) / (audio.stem + ".mai.json")
+    if not p.is_file() or _read_source(p) not in (None, str(audio)):
+        return None
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        doc = {}
+    return {
+        "path": str(p),
+        "name": p.name,
+        "mtime": _mtime_iso(p),
+        "model": doc.get("model"),
+        "mode": doc.get("transcribe_mode"),
+        "hotwords_count": doc.get("hotwords_count"),
+    }
+
+
+def archive_beside(path: Path, stamp: str | None = None) -> Path | None:
+    """Copy an existing .mai.json (+ its paired edit record) to a timestamped
+    sibling: ``a.mai.json`` -> ``a_20261207164530.mai.json``.
+
+    Copies, never moves: the caller is about to write the fresh result to the
+    original path, and the archived copy must stay an ordinary project the
+    storage page lists and the refine page can open. No pointer rebinding is
+    involved -- the original path remains the current project.
+    """
+    if not path.is_file():
+        return None
+    stamp = stamp or datetime.now().strftime("%Y%m%d%H%M%S")
+    if path.name.lower().endswith(".mai.json"):
+        name = f"{json_stem(path)}_{stamp}.mai.json"
+    else:
+        name = f"{path.stem}_{stamp}{path.suffix}"
+    dst = unique_target(path.parent, name)
+    shutil.copy2(path, dst)
+    edit = paired_edit_path(path)
+    if edit.is_file():
+        shutil.copy2(edit, paired_edit_path(dst))
+    return dst
+
+
 def srt_target(cfg: Config, src: Path, source: str | None,
                refined: bool = False, suffix: str | None = None) -> Path:
     """SRT export target for one mai.json: the AUDIO's folder when the

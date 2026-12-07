@@ -13,7 +13,34 @@ from pathlib import Path
 
 BASE_URL = "https://playground.microsoft.ai"
 CHAT_URL = f"{BASE_URL}/chat"
-MODEL_ID = "mai-transcribe-2"
+
+#: playground transcription generations. Keys are OUR stable version labels
+#: (what the config file and the UI speak); ``id`` is the wire ``modelId`` the
+#: site itself sends. 2 is kept as the legacy fallback the settings page can
+#: switch back to; it does not support keyword biasing (supportsContext is
+#: unset for it server-side, so the site hides its keyword box too).
+TRANSCRIBE_MODELS: dict[str, dict] = {
+    "2.5": {
+        "id": "mai-transcribe-2-5",
+        "label": "MAI-Transcribe-2.5",
+        "hotwords": True,
+    },
+    "2": {
+        "id": "mai-transcribe-2",
+        "label": "MAI-Transcribe-2",
+        "hotwords": False,
+    },
+}
+DEFAULT_TRANSCRIBE_MODEL = "2.5"
+
+#: transcript styles the playground accepts (its UI calls them Verbatim/Clean;
+#: both generations support both, verbatim is the site default). We always
+#: send the field explicitly instead of relying on the server default.
+TRANSCRIBE_MODES = ("verbatim", "clean")
+DEFAULT_TRANSCRIBE_MODE = "verbatim"
+
+#: legacy alias -- the default generation's wire id
+MODEL_ID = TRANSCRIBE_MODELS[DEFAULT_TRANSCRIBE_MODEL]["id"]
 
 #: playground hard limits (M0-verified from the site's own config; the
 #: site's picker gates the FILE, i.e. RAW bytes -- a live website test
@@ -180,6 +207,94 @@ def llm_config_from(data: dict) -> LLMConfig:
         return LLMConfig(**kwargs)
     except TypeError:
         return LLMConfig()
+
+
+# ---------------------------------------------------------------------------
+# transcription options: model generation + transcript style + keyword terms.
+# One section, shared by the GUI, the CLI and every run -- the same "what this
+# run will use" contract the subtitle params already follow.
+# ---------------------------------------------------------------------------
+
+def _transcribe_section(data: dict) -> dict:
+    section = data.get("transcribe")
+    return section if isinstance(section, dict) else {}
+
+
+def transcribe_settings(cfg: Config) -> dict:
+    """Stored transcription options, validated/clamped to known values."""
+    from .hotwords import normalize_terms
+
+    section = _transcribe_section(load_app_config(cfg))
+    model = section.get("model")
+    if model not in TRANSCRIBE_MODELS:
+        model = DEFAULT_TRANSCRIBE_MODEL
+    mode = section.get("mode")
+    if mode not in TRANSCRIBE_MODES:
+        mode = DEFAULT_TRANSCRIBE_MODE
+    hotwords = section.get("hotwords")
+    return {
+        "model": model,
+        "mode": mode,
+        "hotwords": normalize_terms(hotwords if isinstance(hotwords, list) else []),
+    }
+
+
+def _check_transcribe(model: str, mode: str, hotwords) -> list[str]:
+    from .hotwords import first_problem, normalize_terms
+
+    if model not in TRANSCRIBE_MODELS:
+        raise ValueError("unknown_model")
+    if mode not in TRANSCRIBE_MODES:
+        raise ValueError("unknown_mode")
+    problem = first_problem(hotwords)
+    if problem:
+        raise ValueError(problem)
+    return normalize_terms(hotwords)
+
+
+def set_transcribe_settings(cfg: Config, *, model: str | None = None,
+                            mode: str | None = None,
+                            hotwords=None) -> dict:
+    """Persist any subset of the options; unknown values raise ValueError.
+
+    Unspecified fields keep their stored value (the UI writes the whole set,
+    the CLI may change just the model for one run and leave the rest alone).
+    """
+    current = transcribe_settings(cfg)
+    if model is not None:
+        current["model"] = model
+    if mode is not None:
+        current["mode"] = mode
+    if hotwords is not None:
+        current["hotwords"] = hotwords
+    current["hotwords"] = _check_transcribe(
+        current["model"], current["mode"], current["hotwords"])
+    data = load_app_config(cfg)
+    data["transcribe"] = current
+    save_app_config(cfg, data)
+    return current
+
+
+def resolve_transcribe(cfg: Config, *, model: str | None = None,
+                       mode: str | None = None,
+                       hotwords=None) -> dict:
+    """Effective options for ONE run: explicit arguments over stored values."""
+    current = transcribe_settings(cfg)
+    if model is not None:
+        current["model"] = model
+    if mode is not None:
+        current["mode"] = mode
+    if hotwords is not None:
+        current["hotwords"] = hotwords
+    current["hotwords"] = _check_transcribe(
+        current["model"], current["mode"], current["hotwords"])
+    return current
+
+
+def transcribe_model_id(key: str) -> str:
+    """Wire ``modelId`` for a version key; unknown keys fall back to default."""
+    entry = TRANSCRIBE_MODELS.get(key) or TRANSCRIBE_MODELS[DEFAULT_TRANSCRIBE_MODEL]
+    return entry["id"]
 
 
 # ---------------------------------------------------------------------------

@@ -94,11 +94,12 @@ const warm: {
   session: SessionInfo | null;
   storage: StorageInfo | null;
   params: SubtitleParams | null;
+  transcribe: TranscribeInfo | null;
   providers: Provider[] | null;
   presets: Record<string, LlmPreset> | null;
   active: ActiveLLM | null;
 } = {
-  system: null, session: null, storage: null, params: null,
+  system: null, session: null, storage: null, params: null, transcribe: null,
   providers: null, presets: null, active: null,
 };
 
@@ -106,6 +107,7 @@ export const warmSystem = () => warm.system;
 export const warmSession = () => warm.session;
 export const warmStorage = () => warm.storage;
 export const warmParams = () => warm.params;
+export const warmTranscribe = () => warm.transcribe;
 export const warmProviders = () => warm.providers;
 export const warmPresets = () => warm.presets;
 export const warmActive = () => warm.active;
@@ -124,7 +126,7 @@ export function primeWarm(): Promise<void> {
   // pages seed their first paint from this cache -- a cold-cache first
   // paint is exactly the "empty cards / missing presets" failure mode
   const getters: (() => Promise<unknown>)[] = [
-    getSystem, getSession, getStorage, getSubtitleParams,
+    getSystem, getSession, getStorage, getSubtitleParams, getTranscribeInfo,
     llmProviders, llmPresets, llmActive,
   ];
   primePromise = Promise.all(
@@ -270,6 +272,10 @@ export async function createJob(body: {
   mai_json_path?: string;
   use_llm?: boolean;
   params?: Record<string, number | boolean>;
+  /** transcription options pinned for THIS run (the page sends what it shows) */
+  transcribe?: { model: string; mode: string; hotwords: string[] };
+  /** keep an existing project: copy it to a timestamped sibling first */
+  archive_existing?: boolean;
   /** interface language for the job's USER log lines; the detail log stays
    *  English. Pinned per job, so a mid-run language switch only affects the
    *  next one. */
@@ -616,6 +622,72 @@ export async function setSubtitleParams(params: SubtitleParams): Promise<Subtitl
   // the refine page writes these; the transcribe page reads them on mount
   warm.params = echoed;
   return echoed;
+}
+
+/* --------------------------------------- transcription options (2.5 / 2) */
+
+export type TranscribeMode = 'verbatim' | 'clean';
+
+export interface TranscribeModel {
+  key: string;
+  id: string;
+  label: string;
+  /** keyword biasing exists only on 2.5 (the site gates its box on this) */
+  hotwords: boolean;
+}
+
+export interface TranscribeSettings {
+  model: string;
+  mode: TranscribeMode | string;
+  hotwords: string[];
+}
+
+export interface TranscribeInfo {
+  settings: TranscribeSettings;
+  models: TranscribeModel[];
+  modes: string[];
+  limits: { terms: number; term_chars: number; chars: number };
+}
+
+export async function getTranscribeInfo(): Promise<TranscribeInfo> {
+  const r = await fetch(`${API_BASE}/api/transcribe`);
+  if (!r.ok) throw new Error(`transcribe: HTTP ${r.status}`);
+  const data = (await r.json()) as TranscribeInfo;
+  warm.transcribe = data;
+  return data;
+}
+
+export async function setTranscribeSettings(
+  settings: TranscribeSettings,
+): Promise<TranscribeInfo> {
+  const r = await fetch(`${API_BASE}/api/transcribe`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(settings),
+  });
+  if (!r.ok) throw new Error(await errText(r));
+  const data = (await r.json()) as TranscribeInfo;
+  warm.transcribe = data;
+  return data;
+}
+
+/** A project a re-transcription would overwrite (the confirm dialog's input). */
+export interface ExistingProject {
+  exists: boolean;
+  path?: string;
+  name?: string;
+  mtime?: string;
+  model?: string;
+  model_label?: string;
+  mode?: string;
+  hotwords_count?: number;
+}
+
+export async function getExistingProject(audioPath: string): Promise<ExistingProject> {
+  const r = await fetch(
+    `${API_BASE}/api/projects/existing?audio=${encodeURIComponent(audioPath)}`);
+  if (!r.ok) throw new Error(await errText(r));
+  return r.json();
 }
 
 export async function previewEntries(
