@@ -81,8 +81,12 @@ _ZH: dict[str, str] = {
     "err.upload_protocol": "服务端返回的上传结果格式变了，可能是 playground 更新了",
     "err.stream_failed": "转录请求被服务端拒绝（HTTP {status}）",
     "err.stream_protocol": "服务端没有返回转录结果，可能是 playground 更新了",
-    "err.upload_too_big": "音频超过 25 MiB 上传上限（{size:.1f} MiB），"
+    "err.upload_too_big": "音频超过了当前的单次上传预算（{size:.1f} MiB），"
                           "这是分块计算的问题，请反馈",
+    "err.upload_server_limit": "微软服务端在处理这块音频时出错了（HTTP 400）。"
+                               "可能是单次上传仍超出了它当前的限制，"
+                               "或微软又调整了上传限制；请先更新到最新版后重试，"
+                               "仍然失败请反馈日志",
     "err.consent_required": "这个账号需要先接受一次 playground 生物特征通知："
                             "设置 → 文件与账号 →「接受生物特征通知」，"
                             "或命令行 mai2srt consent，然后重试",
@@ -183,9 +187,14 @@ _EN: dict[str, str] = {
                          "(HTTP {status})",
     "err.stream_protocol": "The server returned no transcription — playground "
                            "may have been updated",
-    "err.upload_too_big": "The audio is over the 25 MiB upload limit "
+    "err.upload_too_big": "The audio is over the current single-upload budget "
                           "({size:.1f} MiB) — that is a chunking bug, please "
                           "report it",
+    "err.upload_server_limit": "The Microsoft service failed while handling "
+                               "this audio (HTTP 400). The upload may still be "
+                               "over its current limit, or the service changed "
+                               "its limit again — update to the latest version "
+                               "and retry; if it persists, please share the log",
     "err.consent_required": "This account must accept the playground "
                             "biometric notice first: Settings → Files & "
                             "accounts → accept biometric notice, or "

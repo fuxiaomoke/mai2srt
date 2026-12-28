@@ -10,9 +10,14 @@ Protocol facts (all verified by the 2026-09-22 spike, see RESEARCH.md):
   {diarize}, and it is ONE-WAY: sending false (or omitting it) still
   returns diarized output (live-verified 2026-09-26) -- speaker
   separation cannot be disabled server-side
-- server-side gate: .mp3/.wav only, 25 MiB / 3615 s limits (on the RAW
-  file, same as the site's own picker; a 23 MiB file = ~30.7 MiB base64
-  transcribes fine)
+- server-side gate: .mp3/.wav only, plus the pre-redesign 3615 s duration
+  gate. A post-redesign probe took a 61-minute low-rate WAV through upload
+  and into the speech check (no duration rejection); the ~4 MiB body cliff
+  binds first now. The redesigned add endpoint rejects requests whose
+  base64/JSON body reaches ~4 MiB with HTTP 400 "Maximum call stack size
+  exceeded" (issue #8; live-probed 2026-12-27: 2.9993 MiB raw -> 200,
+  3.0000 MiB raw -> 400). Our own budget is 2.75 MiB raw, and the encoded
+  payload is guarded separately against the ~4 MiB body cliff.
 - conversations.delete cleans the account after use
 """
 from __future__ import annotations
@@ -29,7 +34,8 @@ from pathlib import Path
 from playwright.async_api import Page
 
 from ..config import (
-    BASE_URL, MAX_UPLOAD_BYTES, MODEL_ID, RETRY_BACKOFF_S, UPLOAD_ATTEMPTS,
+    BASE_URL, MAX_BASE64_BYTES, MAX_UPLOAD_BYTES, MODEL_ID, RETRY_BACKOFF_S,
+    UPLOAD_ATTEMPTS,
 )
 
 log = logging.getLogger("mai2srt.client")
@@ -38,6 +44,12 @@ TRPC = f"{BASE_URL}/api/trpc"
 
 #: replaced by the live conversation id inside the page JS
 CONV_TOKEN = "__MAI2SRT_CONV_ID__"
+
+
+def _traceparent() -> str:
+    """Fresh W3C trace-context value for /api/chat/stream (the new site
+    sends one; the format is 00-<32 hex trace-id>-<16 hex parent-id>-01)."""
+    return f"00-{uuid.uuid4().hex}-{uuid.uuid4().hex[:16]}-01"
 
 
 class TranscribeError(RuntimeError):
@@ -162,7 +174,8 @@ async (args) => {
     const timer = setTimeout(() => ctl.abort('timeout'), args.timeoutMs);
     try {
       const r = await fetch(url, {method: 'POST',
-        headers: {'Content-Type': 'application/json'},
+        headers: {'Content-Type': 'application/json',
+                  'X-Requested-With': 'XMLHttpRequest'},
         body: JSON.stringify(body), signal: ctl.signal});
       return {status: r.status, text: await r.text()};
     } catch (e) {
@@ -207,7 +220,8 @@ async (args) => {
   kick();
   try {
     const headers = {'Content-Type': 'application/json',
-                     'x-request-id': args.requestId};
+                     'x-request-id': args.requestId,
+                     'traceparent': args.traceparent};
     const r = await fetch(args.streamUrl, {method: 'POST', headers,
       body: JSON.stringify(args.streamBody), signal: ctl.signal});
     const status = r.status;
@@ -237,7 +251,8 @@ async (args) => {
 DELETE_JS = """
 async (a) => {
   const r = await fetch(a.url, {method: 'POST',
-    headers: {'Content-Type': 'application/json'},
+    headers: {'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest'},
     body: JSON.stringify(a.body)});
   return {status: r.status, text: (await r.text()).slice(0, 500)};
 }
@@ -373,23 +388,28 @@ async def _upload_once(page: Page, audio: Path, mime: str, *,
                        hotwords: str = "",
                        diarize: bool = True, keep: bool = False,
                        title: str) -> UploadResult:
-    audio_b64 = audio.read_bytes()
+    raw = audio.read_bytes()
     import base64
-    b64 = base64.b64encode(audio_b64).decode("ascii")
+    b64 = base64.b64encode(raw).decode("ascii")
     name = audio.name
-    # belt-and-suspenders gate on the RAW size (the site's own limit --
-    # the base64 inflation does not count against it, live-verified):
-    # prepare()/compression should make this unreachable; refuse rather
-    # than send a body the server will bounce or wedge on
-    if len(audio_b64) + 4096 > MAX_UPLOAD_BYTES:
+    # Two belt-and-suspenders gates; prepare()/compression should make both
+    # unreachable. The raw budget is our safety margin under the server's
+    # ~4 MiB base64/JSON body cliff (issue #8); the base64 gate catches
+    # container overhead + JSON framing before the server does.
+    if len(raw) > MAX_UPLOAD_BYTES:
         raise TranscribeError(
-            f"audio is %.1f MiB raw, over the %.0f MiB upload limit — "
+            f"audio is %.2f MiB raw, over the %.2f MiB upload limit — "
             "size-budget bug, please report"
-            % (len(audio_b64) / 1024 / 1024,
-               MAX_UPLOAD_BYTES / 1024 / 1024),
-            code="err.upload_too_big", size=len(audio_b64) / 1024 / 1024)
-    log.info("uploading %s (%.1f MiB b64, %s)", name,
-             len(b64) / 1024 / 1024, mime)
+            % (len(raw) / 1024 / 1024, MAX_UPLOAD_BYTES / 1024 / 1024),
+            code="err.upload_too_big", size=len(raw) / 1024 / 1024)
+    if len(b64) > MAX_BASE64_BYTES:
+        raise TranscribeError(
+            f"audio base64 is %.2f MiB, over the %.2f MiB upload limit — "
+            "size-budget bug, please report"
+            % (len(b64) / 1024 / 1024, MAX_BASE64_BYTES / 1024 / 1024),
+            code="err.upload_too_big", size=len(b64) / 1024 / 1024)
+    log.info("uploading %s (%.2f MiB raw, %.2f MiB b64, %s)", name,
+             len(raw) / 1024 / 1024, len(b64) / 1024 / 1024, mime)
 
     res1 = await page.evaluate(CREATE_ADD_JS, {
         "createUrl": f"{TRPC}/conversations.create?batch=1",
@@ -433,6 +453,7 @@ async def _upload_once(page: Page, audio: Path, mime: str, *,
                     conv_id, model_msg_id, model_id, transcript_mode,
                     hotwords, diarize),
                 "requestId": request_id,
+                "traceparent": _traceparent(),
                 "idleMs": 180_000,
             })
             if res2["status"] != 200:
@@ -504,7 +525,7 @@ def _status_codes(msg: str) -> list[int]:
 
 def _fatal_status_codes(msg: str) -> list[int]:
     """HTTP codes embedded in an _upload_once error message that make the
-    failure deterministic (retrying just re-sends the same 20+ MiB body)."""
+    failure deterministic (retrying just re-sends the same oversized body)."""
     return [c for c in _status_codes(msg)
             if 400 <= c < 500 and c not in _RETRYABLE_4XX]
 
@@ -526,6 +547,21 @@ def is_no_speech_rejection(msg: str) -> bool:
     (issue #5).
     """
     return 422 in _status_codes(msg) and _NO_SPEECH_MARKER in msg.lower()
+
+
+#: the 2026-12 redesign's oversized-request failure: addAudioPromptAndInitResponse
+#: wraps a server-side parse overflow as HTTP 400 with this fragment (issue #8).
+_SERVER_STACK_MARKER = "maximum call stack size exceeded"
+
+
+def is_server_stack_rejection(msg: str) -> bool:
+    """True for the known HTTP 400 "Maximum call stack size exceeded" failure.
+
+    The new upload budget should keep us away from it; matching it gives the
+    user a specific explanation (and an "update the app" hint) instead of the
+    generic fatal-4xx text.
+    """
+    return 400 in _status_codes(msg) and _SERVER_STACK_MARKER in msg.lower()
 
 
 async def transcribe_file(page: Page, audio: Path, mime: str, *,
@@ -607,6 +643,11 @@ async def transcribe_file(page: Page, audio: Path, mime: str, *,
                     continue
             fatal = _fatal_status_codes(msg)
             if fatal:
+                if is_server_stack_rejection(msg):
+                    raise TranscribeError(
+                        f"server rejected the upload (HTTP 400, server parse "
+                        f"overflow), not retrying: {msg[:400]}",
+                        code="err.upload_server_limit", status=400) from e
                 # deterministic rejection (413 etc.): never succeeds on
                 # retry -- fail now instead of re-uploading for minutes
                 raise TranscribeError(

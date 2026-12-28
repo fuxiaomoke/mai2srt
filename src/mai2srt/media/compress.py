@@ -4,6 +4,11 @@ Bitrate strategy ported from trans-jimaku-web's Opus compressor, retargeted
 to mp3: derive the bitrate from the target size and the duration, clamp to
 [MIN, MAX], and re-encode once with a scaled-down bitrate if the CBR encode
 still overshoots (safety for container overhead).
+
+Uploads preserve the source channel layout and sample rate: stereo stays
+stereo (some sources are valued for their stereo content), while the
+refine page plays the original source file. With the 64 kbps floor, a
+5-minute piece stays under the redesigned upload budget (issue #8).
 """
 from __future__ import annotations
 
@@ -37,7 +42,8 @@ def encode_mp3(src: Path, dst: Path, bitrate_bps: int,
         cmd += ["-ss", f"{start_s:.3f}"]
     if end_s is not None:
         cmd += ["-to", f"{end_s:.3f}"]
-    cmd += ["-vn", "-codec:a", "libmp3lame", "-b:a", str(bitrate_bps), str(dst)]
+    cmd += ["-vn", "-codec:a", "libmp3lame",
+            "-b:a", str(bitrate_bps), str(dst)]
     r = run_tool(cmd, capture_output=True, text=True,
                  encoding="utf-8", errors="replace", timeout=7200)
     if r.returncode != 0:
@@ -49,8 +55,10 @@ def encode_mp3(src: Path, dst: Path, bitrate_bps: int,
 def compress_for_upload(src: Path, dst: Path, duration_s: float) -> Path:
     """Compress src to an uploadable mp3, re-encoding once on overshoot.
 
-    Guards compare RAW bytes against MAX_UPLOAD_BYTES -- the site's own
-    25 MiB gate is on the file, not the base64 payload (live-verified)."""
+    Guards compare RAW bytes against MAX_UPLOAD_BYTES; the client separately
+    guards the base64 payload against the server's ~4 MiB request-body cliff
+    (issue #8). A CBR encode may round the requested bitrate up to the next
+    standard step, so the re-encode is the safety net for overshoot."""
     bitrate = mp3_bitrate_bps(duration_s)
     encode_mp3(src, dst, bitrate)
     size = dst.stat().st_size
@@ -63,8 +71,8 @@ def compress_for_upload(src: Path, dst: Path, duration_s: float) -> Path:
     final = dst.stat().st_size
     if final > MAX_UPLOAD_BYTES:
         raise MediaError(
-            f"compressed output still {final / 1024 / 1024:.1f} MiB "
-            f"(> {MAX_UPLOAD_BYTES / 1024 / 1024:.0f} MiB) — audio too "
+            f"compressed output still {final / 1024 / 1024:.2f} MiB "
+            f"(> {MAX_UPLOAD_BYTES / 1024 / 1024:.2f} MiB) — audio too "
             "long for a single upload; chunking should have handled this",
             code="err.compress_too_big", size=final / 1024 / 1024)
     log.info("compressed to %s (%.1f MiB, %d bps)",

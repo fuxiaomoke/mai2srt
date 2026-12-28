@@ -1,6 +1,7 @@
 """Unit tests for the pure M1 logic: chunk planning, bitrate, parser, stitch."""
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
@@ -26,42 +27,83 @@ def test_bitrate_clamped():
     assert mp3_bitrate_bps(3600) == MP3_BITRATE_MIN_BPS
     # very short -> clamped to max
     assert mp3_bitrate_bps(60) == MP3_BITRATE_MAX_BPS
-    # in between: derived from the (live) compression target
-    b = mp3_bitrate_bps(1800)
+    # in between: derived from the (live) compression target (5 min sits
+    # between the 64 kbps floor and the 192 kbps ceiling at 2.4 MiB)
+    b = mp3_bitrate_bps(300)
     assert MP3_BITRATE_MIN_BPS < b <= MP3_BITRATE_MAX_BPS
-    assert abs(b - int(COMPRESS_TARGET_BYTES * 8 / 1800)) <= 1
+    assert abs(b - int(COMPRESS_TARGET_BYTES * 8 / 300)) <= 1
+
+
+def test_encode_mp3_keeps_source_channels(monkeypatch, tmp_path):
+    from mai2srt.media import compress as compress_mod
+
+    argv: dict = {}
+
+    class _R:
+        returncode = 0
+        stderr = ""
+
+    def fake_run_tool(cmd, **kw):
+        argv["cmd"] = cmd
+        return _R()
+
+    monkeypatch.setattr(compress_mod, "run_tool", fake_run_tool)
+    monkeypatch.setattr(compress_mod, "resolve_tool", lambda name: "ffmpeg")
+    compress_mod.encode_mp3(tmp_path / "in.wav", tmp_path / "out.mp3", 64000)
+    cmd = argv["cmd"]
+    assert "-ac" not in cmd
+
+
+def test_cut_chunk_reencodes_on_overshoot(monkeypatch, tmp_path):
+    from mai2srt.media import chunk as chunk_mod
+    from mai2srt.media import compress as compress_mod
+
+    calls: list[int] = []
+
+    def fake_encode(src, dst, bitrate_bps, start_s=None, end_s=None):
+        calls.append(bitrate_bps)
+        dst.write_bytes(b"x" * (3 * 1024 * 1024 if len(calls) == 1 else 1024))
+        return dst
+
+    monkeypatch.setattr(compress_mod, "encode_mp3", fake_encode)
+    dst = tmp_path / "chunk.mp3"
+    out = chunk_mod.cut_chunk(tmp_path / "src.mp3", dst, 0.0, 120.0)
+    assert out == dst
+    assert len(calls) == 2 and calls[1] < calls[0]
+    assert dst.stat().st_size == 1024
 
 
 # --- chunk planning ----------------------------------------------------------
 
 def test_plan_short_audio_single_piece():
-    plan = plan_chunks(1200.0, [])
-    assert plan.pieces == [(0.0, 1200.0)]
+    plan = plan_chunks(150.0, [])
+    assert plan.pieces == [(0.0, 150.0)]
     assert plan.offsets == [0.0]
 
 
 def test_plan_splits_into_balanced_pieces():
-    """40 minutes is the shape the user asked for: two 20-minute pieces, not
-    "fill 29 minutes, then dump the remaining 11"."""
-    pieces = plan_chunks(40 * 60.0, []).pieces
-    assert len(pieces) == 2
-    assert pieces[0] == (0.0, 1200.0)
-    assert pieces[1] == (1200.0, 2400.0)
+    """12.5 minutes is the shape the user asked for: three ~4.2-minute pieces,
+    not "fill 5 minutes, then dump the remaining 2.5"."""
+    pieces = plan_chunks(12.5 * 60.0, []).pieces
+    assert len(pieces) == 3
+    assert pieces[0] == (0.0, 250.0)
+    assert pieces[1] == (250.0, 500.0)
+    assert pieces[2] == (500.0, 750.0)
 
 
 def test_plan_prefers_the_pause_nearest_the_even_split():
-    dur = 40 * 60.0
-    # pause midpoints: one dead on the even split, one 40s early
-    plan = plan_chunks(dur, [1199.0, 1160.0])
-    assert plan.pieces[0][1] == 1199.0
+    dur = 12.5 * 60.0
+    # pause midpoints: one 1s before the even split (250s), one 20s early
+    plan = plan_chunks(dur, [249.0, 230.0])
+    assert plan.pieces[0][1] == 249.0
 
 
 def test_plan_keeps_a_pause_inside_the_snap_window_only():
-    dur = 40 * 60.0
-    # 600s is 10 minutes off the 1200s split -- outside the +/-15% window,
-    # so it must be ignored rather than drag the cut 10 minutes early
-    plan = plan_chunks(dur, [600.0])
-    assert plan.pieces == [(0.0, 1200.0), (1200.0, dur)]
+    dur = 10 * 60.0
+    # 150s is 2.5 minutes off the 300s split -- outside the +/-15% window,
+    # so it must be ignored rather than drag the cut 2.5 minutes early
+    plan = plan_chunks(dur, [150.0])
+    assert plan.pieces == [(0.0, 300.0), (300.0, dur)]
 
 
 def test_plan_even_split_when_there_are_no_pauses():
@@ -77,7 +119,7 @@ def test_plan_even_split_when_there_are_no_pauses():
 # --- no stub tail (issue #5) --------------------------------------------------
 
 def test_plan_never_leaves_a_stub_tail():
-    """A source a few seconds past a 29-min multiple used to end with a 2-6s
+    """A source a few seconds past a target multiple used to end with a 2-6s
     piece: the old planner filled to the cap and appended the residue, and a
     residue that short is the media's quiet tail. The server answers such a
     piece with HTTP 422 "No speech was found in this audio", which used to
@@ -85,19 +127,20 @@ def test_plan_never_leaves_a_stub_tail():
 
     5224s = 87 min 4s is the shape from the issue (4 chunks, the LAST one 4s
     and 0.1 MiB). Balanced splitting has no residue to place: the minimum
-    piece is target/2 = 870s = 14.5 min."""
+    piece is target/2 = 150s = 2.5 min."""
     dur = 5224.0
     pieces = plan_chunks(dur, []).pieces
-    assert len(pieces) == 4
+    assert len(pieces) == math.ceil(dur / CHUNK_TARGET_SECONDS)
     assert min(e - s for s, e in pieces) >= CHUNK_TARGET_SECONDS / 2
 
 
 def test_option_c_buys_room_to_cut_inside_pauses():
     """Exactly three caps' worth of audio leaves the even split no slack at
-    all (the cut can only sit at 1740s), so the planner takes one extra piece
-    -- and only because that turns the hard cuts into pause-aligned ones."""
+    all (the cut can only sit at 300s/600s), so the planner takes one extra
+    piece -- and only because that turns the hard cuts into pause-aligned
+    ones."""
     dur = 3 * CHUNK_TARGET_SECONDS
-    pauses = [dur / 4, dur / 2, 3 * dur / 4]          # nowhere near 1740s
+    pauses = [dur / 4, dur / 2, 3 * dur / 4]          # nowhere near 300s/600s
     assert len(plan_chunks(dur, pauses).pieces) == 4
 
 
@@ -161,7 +204,7 @@ def test_prepare_reports_progress(monkeypatch, tmp_path):
     from mai2srt.media.probe import MediaInfo
 
     monkeypatch.setattr(chunk_mod, "detect_quiet", lambda src, dur: chunk_mod.QuietMap(
-        gaps=[(1329.0, 1330.0), (2669.0, 2670.0)],
+        gaps=[(248.0, 250.0), (498.0, 500.0)],
         peak_db=-1.0, threshold_db=-31.0, duration_s=dur))
 
     def fake_cut(src, dst, s, e):
@@ -170,14 +213,14 @@ def test_prepare_reports_progress(monkeypatch, tmp_path):
 
     monkeypatch.setattr(chunk_mod, "cut_chunk", fake_cut)
 
-    info = MediaInfo(duration_s=4000.0, channels=2, sample_rate=44100,
+    info = MediaInfo(duration_s=750.0, channels=2, sample_rate=44100,
                      codec="aac", ext="mp4", size_bytes=10**9)
     lines: list[str] = []
     out = chunk_mod.prepare(Path("lec.mp4"), info, tmp_path,
                             on_progress=lines.append)
 
-    # 4000s -> 3 balanced pieces (1333s ideal), each cut inside a planted pause
-    assert [off for _, off in out] == [0.0, 1329.5, 2669.5]
+    # 750s -> 3 balanced pieces (250s ideal), each cut inside a planted pause
+    assert [off for _, off in out] == [0.0, 249.0, 499.0]
     assert any("正在分析音频断点" in m for m in lines)
     assert any("切块：3 段" in m for m in lines)
     assert any("编码第 1/3 段" in m for m in lines)
@@ -189,7 +232,7 @@ def test_prepare_progress_passthrough(monkeypatch, tmp_path):
     from mai2srt.media import chunk as chunk_mod
     from mai2srt.media.probe import MediaInfo
 
-    info = MediaInfo(duration_s=960.0, channels=2, sample_rate=44100,
+    info = MediaInfo(duration_s=300.0, channels=2, sample_rate=44100,
                      codec="mp3", ext="mp3", size_bytes=1024)
     lines: list[str] = []
     out = chunk_mod.prepare(Path("s.mp3"), info, tmp_path,

@@ -34,7 +34,7 @@ Free transcription · no GPU · Windows 10 / 11
 
 MAI-Transcribe-2.5 and MAI-Transcribe-2 on [Microsoft AI Playground](https://playground.microsoft.ai/) are free, return word-level timestamps and separate speakers — but it is a web page:
 
-- one upload at a time, capped at 25 MiB / about 60 minutes, so anything longer has to be cut up by hand
+- single uploads are limited to about 3 MiB, so anything larger has to be cut up by hand
 - the service decides where the lines break, and you cannot change it
 
 mai2srt fills those gaps: oversized files are compressed and split on silence, and the word timestamps are stitched back into one timeline. Segmentation can lean on an LLM or stay purely rule-based, the result is editable line by line, and the export is a standard SRT. The model name on the transcribe page switches between MAI-Transcribe-2.5 and MAI-Transcribe-2; MAI-Transcribe-2.5 adds keyword biasing (names, terminology), while both generations support the verbatim/clean output styles.
@@ -88,7 +88,7 @@ Subtitles come out fine with none of them configured.
 ```text
 audio / video
      │
-     │  over the site limits (25 MiB / ~60 min): compress + split on silence
+     │  over about 3 MiB: compress + split on silence
      ▼
 transcribe    playground MAI-Transcribe-2.5 / MAI-Transcribe-2  →  word timestamps + speakers
      │
@@ -308,7 +308,7 @@ A: No. It runs on the free models at Microsoft AI Playground — but that is a M
 A: Audio goes only to the playground transcription endpoint (and its terms of service apply); Settings can delete the cloud conversation as soon as a transcription finishes. Everything else stays on this machine.
 
 **Q: How long or how large a file can it handle?**
-A: The site itself limits uploads to 25 MiB / 60 minutes; anything larger is compressed and split on silence here, so multi-hour material works.
+A: Single uploads are limited to about 3 MiB; anything larger is compressed and split on silence here, so multi-hour material works.
 
 **Q: Transcription fails with HTTP 451 / biometric-consent-required.**
 A: Playground treats audio as biometric data (BIPA) and requires a one-time acceptance of the biometric notice before audio uploads — the website shows a consent dialog on the first upload, but mai2srt drives the API headlessly and never sees it, so the upload is rejected. Fix: click **Settings → Files & accounts → "accept biometric notice"** (GUI; a fresh sign-in checks automatically and highlights the button), or run `mai2srt consent` (CLI; a fresh account is asked right after login, and an interactive run asks when it hits the error). The acceptance is recorded on your Microsoft account, once, and transcription works again.

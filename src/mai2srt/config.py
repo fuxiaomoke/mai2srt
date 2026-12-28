@@ -42,43 +42,50 @@ DEFAULT_TRANSCRIBE_MODE = "verbatim"
 #: legacy alias -- the default generation's wire id
 MODEL_ID = TRANSCRIBE_MODELS[DEFAULT_TRANSCRIBE_MODEL]["id"]
 
-#: playground hard limits (M0-verified from the site's own config; the
-#: site's picker gates the FILE, i.e. RAW bytes -- a live website test
-#: transcribed a 23 MiB file whose base64 payload is ~30.7 MiB, so the
-#: wire-side x4/3 inflation does NOT count against the limit. The
-#: 2026-09-26 "payload budget" theory was disproven; see RESEARCH.md)
-MAX_UPLOAD_BYTES = 0x1900000          # 25 MiB, on the raw audio file
-MAX_AUDIO_SECONDS = 3615.0            # 60 min 15 s
+#: upload budget after the 2026-12 playground redesign (issue #8):
+#: addAudioPromptAndInitResponse now answers HTTP 400 "Maximum call stack
+#: size exceeded" once the base64/JSON request body reaches ~4 MiB. That
+#: is ~3.00 MiB of source audio (base64 adds ~1/3); live-probed on
+#: 2026-12-27: 2.9993 MiB raw -> 200, 3.0000 MiB raw -> 400. Keep the raw
+#: budget at 2.75 MiB and gate the encoded payload separately at
+#: 4 MiB - 16 KiB for JSON framing (2.75 MiB raw -> 3.67 MiB base64).
+#: The old 25 MiB limit was live-verified before that redesign but no
+#: longer describes what the upload endpoint accepts.
+MAX_UPLOAD_BYTES = int(2.75 * 1024 * 1024)
+MAX_BASE64_BYTES = 4 * 1024 * 1024 - 16_384
+#: Pre-redesign live-verified duration gate. A 2026-12 post-redesign probe
+#: accepted a 61-minute low-sample-rate WAV through upload and into the
+#: speech check (no duration rejection); the 3 MiB size budget binds first.
+MAX_AUDIO_SECONDS = 3615.0
 ACCEPTED_MIMES = {"mp3": "audio/mpeg", "wav": "audio/wav"}
 
-#: compression target sits under the limit (mp3 container overhead)
-COMPRESS_TARGET_BYTES = 23 * 1024 * 1024
+#: compression target sits under the raw budget; a CBR encode can round up
+#: to the next standard bitrate, so leave headroom below MAX_UPLOAD_BYTES.
+COMPRESS_TARGET_BYTES = int(2.4 * 1024 * 1024)
+#: uploads preserve the source channel layout (stereo stays stereo; some
+#: sources are valued for their stereo content) at the 64 kbps floor. At
+#: 64 kbps a 5-minute piece is ~2.29 MiB raw, safely under the budget;
+#: shorter pieces get higher bitrates up to MAX (see mp3_bitrate_bps).
 MP3_BITRATE_MIN_BPS = 64_000
 MP3_BITRATE_MAX_BPS = 192_000
 
-#: longest audio sent as ONE upload (still under the site's 3615s gate).
-#: 2026-10-13 incident: a 2h lecture split into ~50-min chunks got a
-#: deterministic stream HTTP 403 "The transcription service refused this
-#: request ... configuration problem on our side" on the 50-min pieces
-#: (16-min files transcribed fine on the same account). Public MAI-Transcribe
-#: reports corroborate a diarization-path duration limit: 503s on audio
-#: longer than 32 minutes (Q&A 5994805), ~15-minute failures as HTTP 408
-#: (Q&A 5995065) -- both disappear when native diarization is disabled.
-#: Playground's diarize knob is one-way (sending false still diarizes,
-#: live-verified 2026-09-26), so chunk DURATION is the only lever: cap
-#: pieces at 29 min, one minute under the 32-min report.
-MAX_SINGLE_UPLOAD_SECONDS = 1800.0
+#: longest audio sent as ONE upload. The 2026-10-13 diarization incident
+#: capped pieces at 29 min (50-min pieces drew deterministic stream 403s;
+#: public reports put the failure threshold near 32 min). The redesign's
+#: upload budget is now much tighter: 330 s at the 64 kbps floor is
+#: ~2.52 MiB raw, leaving the duration cap far below both the old
+#: diarization limit and the pre-redesign 3615 s gate.
+MAX_SINGLE_UPLOAD_SECONDS = 330.0
 
-#: chunking — pieces never exceed the target; at the 64 kbps floor 1740s costs
-#: ~13.3 MiB raw, far inside the 25 MiB limit. 29 min keeps every piece below
-#: the 32-minute diarization failure threshold (see
-#: MAX_SINGLE_UPLOAD_SECONDS note). The planner splits into the FEWEST
-#: balanced pieces -- n = ceil(D / this) of ~D/n -- so lengths stay even
-#: instead of "fill to the cap, then dump the remainder".
-CHUNK_TARGET_SECONDS = 1740.0
+#: chunking — pieces never exceed the target; at the 64 kbps floor 300 s
+#: costs ~2.29 MiB raw. The planner keeps balanced pieces (n = ceil(D /
+#: this) of ~D/n) and snaps cuts into real pauses, so no short tail stub
+#: is produced (issue #5). MAX_SINGLE_UPLOAD_SECONDS is the trigger; the
+#: 300/330 split leaves a small hysteresis band for single-file uploads.
+CHUNK_TARGET_SECONDS = 300.0
 
-#: floor for a piece. Balanced splitting already guarantees target/2 = 14.5
-#: min for anything that chunks at all (issue #5: the old max-fill plan ended
+#: floor for a piece. Balanced splitting already guarantees target/2 = 2.5 min
+#: for anything that chunks at all (issue #5: the old max-fill plan ended
 #: every source with a 2-6s residual stub, and a stub that short is almost
 #: always the media's quiet tail -- HTTP 422 "No speech was found in this
 #: audio", which used to fail the whole run). This remains as a guard for the

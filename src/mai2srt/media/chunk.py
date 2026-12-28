@@ -1,6 +1,6 @@
 """Silence-aware, BALANCED chunking for media longer than the upload cap.
 
-Two things make this more than a "cut every 29 minutes" loop:
+Two things make this more than a "cut every N minutes" loop:
 
 1. The pause detection adapts to the material (a pause is ~30 dB below the
    loudest moment, not a fixed -40 dBFS), and it reports the pauses as
@@ -10,10 +10,10 @@ Two things make this more than a "cut every 29 minutes" loop:
 
 2. Cuts are balanced and snapped into real pauses. The old planner filled to
    the cap and appended whatever was left, so a source a few seconds past a
-   29-minute multiple ended with a 2-6 s piece sitting in the media's quiet
+   target multiple ended with a 2-6 s piece sitting in the media's quiet
    tail; the server answers such a piece with HTTP 422 "No speech was found
    in this audio". Even splitting -- n = ceil(D / cap) pieces of ~D/n -- makes
-   that structurally impossible: every piece is at least cap/2 = 14.5 min.
+   that structurally impossible: every piece is at least cap/2 = 2.5 min.
 
 A cut lands in the MIDDLE of a pause, so both sides keep a guard band (mp3
 frame granularity is 26 ms; cutting at the moment speech resumes risks
@@ -302,10 +302,27 @@ def _even_split(duration_s: float,
 
 
 def cut_chunk(src: Path, dst: Path, start_s: float, end_s: float) -> Path:
-    """Encode one chunk to mp3 sized for the upload budget."""
+    """Encode one chunk to mp3 sized for the upload budget.
+
+    Mirrors compress_for_upload()'s safety net: if CBR bitrate rounding
+    pushes the file over MAX_UPLOAD_BYTES, re-encode once at a lower
+    bitrate. prepare() still does the final hard check and raises if the
+    floor bitrate cannot fit the piece.
+    """
     from .compress import encode_mp3  # local import avoids cycle at module load
+    from ..config import (COMPRESS_TARGET_BYTES, MAX_UPLOAD_BYTES,
+                          MP3_BITRATE_MIN_BPS)
     bitrate = mp3_bitrate_bps(end_s - start_s)
-    return encode_mp3(src, dst, bitrate, start_s=start_s, end_s=end_s)
+    encode_mp3(src, dst, bitrate, start_s=start_s, end_s=end_s)
+    size = dst.stat().st_size
+    if size > MAX_UPLOAD_BYTES:
+        scaled = max(MP3_BITRATE_MIN_BPS,
+                     int(bitrate * COMPRESS_TARGET_BYTES / size))
+        if scaled < bitrate:
+            log.info("chunk %s overshot (%.2f MiB), re-encoding at %d bps",
+                     dst.name, size / 1024 / 1024, scaled)
+            encode_mp3(src, dst, scaled, start_s=start_s, end_s=end_s)
+    return dst
 
 
 # ---------------------------------------------------------------------------
@@ -334,17 +351,22 @@ def prepare(audio: Path, info: MediaInfo, workdir: Path,
     the log (which the UI shows on demand), so a bug report can be filled in
     without reading a wall of dB figures while transcribing.
 
-    - fits the 25 MiB raw limit in one piece (mp3/wav) -> as-is
-    - longer than the diarization-safe duration cap -> balanced, pause-aligned
-      chunks, each encoded to mp3
+    - fits the 2.75 MiB raw upload budget in one piece (mp3/wav) -> as-is
+    - longer than the single-upload cap (5.5 min) -> balanced,
+      pause-aligned chunks, each encoded to mp3 inside the budget
     - wrong format / over the limit -> single mp3 encode
 
-    Limits are on RAW bytes: the site's own picker gates the file size,
-    and a 23 MiB file (~30.7 MiB base64) transcribed fine live.
+    The budget reflects the 2026-12 playground redesign (issue #8): the
+    add endpoint throws HTTP 400 "Maximum call stack size exceeded" once
+    the base64/JSON request body reaches ~4 MiB, which is ~3.00 MiB of
+    source audio. The client also guards the encoded payload separately.
+    Channel layout is preserved (stereo stays stereo) at the 64 kbps floor.
 
-    Chunking triggers at the DURATION cap (30 min), not the old
-    floor-bitrate fit (~52 min): 50-min chunks drew a deterministic
-    stream 403 on 2026-10-13 (see config.MAX_SINGLE_UPLOAD_SECONDS).
+    Chunking triggers at the DURATION cap (5.5 min), which now binds well
+    before the old diarization-safe cap (the 2026-10-13 50-min pieces drew
+    deterministic stream 403s; see config.MAX_SINGLE_UPLOAD_SECONDS). The
+    planner keeps the silence-aware balanced split: it picks the fewest
+    pieces and snaps each cut into a detected pause where possible.
     """
     from ..config import (MAX_AUDIO_SECONDS, MAX_UPLOAD_BYTES,
                           MAX_SINGLE_UPLOAD_SECONDS)
